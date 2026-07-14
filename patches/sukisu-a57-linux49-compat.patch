@@ -1,0 +1,149 @@
+diff --git a/kernel/feature/adb_root.c b/kernel/feature/adb_root.c
+index 90c67d59..35605de8 100644
+--- a/kernel/feature/adb_root.c
++++ b/kernel/feature/adb_root.c
+@@ -5,13 +5,27 @@ bool ksu_adb_root __read_mostly = false;
+ #endif
+ 
+ #ifdef CONFIG_KSU_SUSFS
++static inline bool ksu_starts_with(const char *str, const char *prefix)
++{
++    return strncmp(str, prefix, strlen(prefix)) == 0;
++}
++
++static inline bool ksu_ends_with(const char *str, const char *suffix)
++{
++    size_t str_len = strlen(str);
++    size_t suffix_len = strlen(suffix);
++
++    return str_len >= suffix_len &&
++           memcmp(str + str_len - suffix_len, suffix, suffix_len) == 0;
++}
++
+ static inline long is_exec_adbd(const char *filename)
+ {
+     if (strstr(filename, "adbd"))
+         pr_info("is_exec_adbd() => filename: %s\n", filename);
+ 
+-    return (susfs_starts_with(filename, "/apex/") &&
+-                susfs_ends_with(filename, "/adbd"));
++    return ksu_starts_with(filename, "/apex/") &&
++           ksu_ends_with(filename, "/adbd");
+ }
+ #else
+ static const char kAdbd[] = "/adbd";
+diff --git a/kernel/feature/selinux_hide.h b/kernel/feature/selinux_hide.h
+index 5a043710..9d8c1280 100644
+--- a/kernel/feature/selinux_hide.h
++++ b/kernel/feature/selinux_hide.h
+@@ -1,10 +1,18 @@
+ #ifndef __KSU_H_SELINUX_HIDE
+ #define __KSU_H_SELINUX_HIDE
+ 
+-void ksu_selinux_hide_init();
+-void ksu_selinux_hide_exit();
+-void ksu_selinux_hide_drop_backup_if_unused();
+-void ksu_selinux_hide_handle_second_stage();
+-void ksu_selinux_hide_handle_post_fs_data();
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
++void ksu_selinux_hide_init(void);
++void ksu_selinux_hide_exit(void);
++void ksu_selinux_hide_drop_backup_if_unused(void);
++void ksu_selinux_hide_handle_second_stage(void);
++void ksu_selinux_hide_handle_post_fs_data(void);
++#else
++static inline void ksu_selinux_hide_init(void) {}
++static inline void ksu_selinux_hide_exit(void) {}
++static inline void ksu_selinux_hide_drop_backup_if_unused(void) {}
++static inline void ksu_selinux_hide_handle_second_stage(void) {}
++static inline void ksu_selinux_hide_handle_post_fs_data(void) {}
++#endif
+ 
+ #endif
+diff --git a/kernel/ksu.c b/kernel/ksu.c
+index ba495d53..b32a87c9 100644
+--- a/kernel/ksu.c
++++ b/kernel/ksu.c
+@@ -30,9 +30,7 @@
+ #include "feature/kernel_umount.h"
+ #include "feature/sucompat.h"
+ #include "feature/sulog.h"
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+ #include "feature/selinux_hide.h"
+-#endif
+ #include "runtime/ksud.h"
+ #include "sulog/event.h"
+ #include "sulog/fd.h"
+diff --git a/kernel/policy/allowlist.c b/kernel/policy/allowlist.c
+index fa32ac15..fb7b42ce 100644
+--- a/kernel/policy/allowlist.c
++++ b/kernel/policy/allowlist.c
+@@ -448,7 +448,7 @@ static void migrate_profile(u32 version, struct app_profile *profile)
+                 pr_info("migrated domain of profile: %s\n", profile->key);
+             }
+         }
+-        fallthrough;
++        /* fall through */
+     case 3:
+         if (profile->allow_su) {
+             profile->rp_config.profile.flags = FLAG_KSU_NO_NEW_PRIVS;
+@@ -576,4 +576,4 @@ void __exit ksu_allowlist_exit(void)
+         put_perm_data(np);
+     }
+     mutex_unlock(&allowlist_mutex);
+-}
+\ No newline at end of file
++}
+diff --git a/kernel/selinux/selinux.c b/kernel/selinux/selinux.c
+index 1f8fd0e9..e126589c 100644
+--- a/kernel/selinux/selinux.c
++++ b/kernel/selinux/selinux.c
+@@ -295,19 +295,22 @@ u32 susfs_get_sid_from_name(const char *secctx_name)
+ }
+ 
+ u32 susfs_get_current_sid(void) {
+-    return current_sid();
++    u32 sid = 0;
++
++    security_task_getsecid(current, &sid);
++    return sid;
+ }
+ 
+ bool susfs_is_current_zygote_domain(void) {
+-    return unlikely(current_sid() == susfs_zygote_sid);
++    return unlikely(susfs_get_current_sid() == susfs_zygote_sid);
+ }
+ 
+ bool susfs_is_current_ksu_domain(void) {
+-    return unlikely(current_sid() == susfs_ksu_sid);
++    return unlikely(susfs_get_current_sid() == susfs_ksu_sid);
+ }
+ 
+ bool susfs_is_current_init_domain(void) {
+-    return unlikely(current_sid() == susfs_init_sid);
++    return unlikely(susfs_get_current_sid() == susfs_init_sid);
+ }
+ 
+ void susfs_set_batch_sid(void)
+@@ -317,4 +320,4 @@ void susfs_set_batch_sid(void)
+     susfs_set_sid(KERNEL_INIT_DOMAIN, &susfs_init_sid);
+     susfs_set_sid(KERNEL_PRIV_APP_DOMAIN, &susfs_priv_app_sid);
+ }
+-#endif
+\ No newline at end of file
++#endif
+diff --git a/kernel/sulog/event.c b/kernel/sulog/event.c
+index e45f01fa..6c796a13 100644
+--- a/kernel/sulog/event.c
++++ b/kernel/sulog/event.c
+@@ -141,8 +141,8 @@ static __u32 ksu_sulog_flatten_argv(struct user_arg_ptr *argv_user, char *dst, _
+         if (IS_ERR(arg_user))
+             return ksu_sulog_copy_empty_string(dst);
+ 
+-        copied =
+-            strncpy_from_user_nofault(arg, (const void __user *)untagged_addr((unsigned long)arg_user), sizeof(arg));
++        copied = ksu_strncpy_from_user_nofault(
++            arg, (const void __user *)untagged_addr((unsigned long)arg_user), sizeof(arg));
+         if (copied <= 0)
+             return ksu_sulog_copy_empty_string(dst);
+ 

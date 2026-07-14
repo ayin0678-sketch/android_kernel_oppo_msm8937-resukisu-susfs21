@@ -10,6 +10,7 @@ JOBS="${JOBS:-$(nproc)}"
 KSU_COMMIT="b1d534bc41941b2c818d7a1a1dac341e4aabfc2d"
 KSU_URL="https://github.com/SukiSU-Ultra/SukiSU-Ultra.git"
 KSU_DIR="$ROOT/KernelSU"
+KSU_PATCH="$ROOT/patches/sukisu-a57-linux49-compat.patch"
 LOG="$OUT/build.log"
 
 die() {
@@ -30,17 +31,29 @@ prepare_ksu() {
 		fi
 	fi
 
-	if [[ -n "$(git -C "$KSU_DIR" status --porcelain)" ]]; then
-		die "KernelSU contains local changes; preserve or remove them before building."
-	fi
-
 	if ! git -C "$KSU_DIR" cat-file -e "$KSU_COMMIT^{commit}" 2>/dev/null; then
 		git -C "$KSU_DIR" fetch origin "$KSU_COMMIT"
 	fi
-	git -C "$KSU_DIR" checkout --detach "$KSU_COMMIT"
+
+	if [[ "$(git -C "$KSU_DIR" rev-parse HEAD)" != "$KSU_COMMIT" ]]; then
+		[[ -z "$(git -C "$KSU_DIR" status --porcelain)" ]] ||
+			die "KernelSU contains local changes on a different revision."
+		git -C "$KSU_DIR" checkout --detach "$KSU_COMMIT"
+	fi
 
 	[[ -f "$KSU_DIR/kernel/Makefile" ]] ||
 		die "SukiSU kernel source is incomplete at $KSU_DIR."
+	[[ -s "$KSU_PATCH" ]] || die "missing compatibility patch: $KSU_PATCH"
+
+	if git -C "$KSU_DIR" apply --reverse --check "$KSU_PATCH" >/dev/null 2>&1; then
+		echo "SukiSU Linux 4.9 compatibility patch: already applied"
+	else
+		[[ -z "$(git -C "$KSU_DIR" status --porcelain)" ]] ||
+			die "KernelSU contains changes other than the expected A57 compatibility patch."
+		git -C "$KSU_DIR" apply --check "$KSU_PATCH"
+		git -C "$KSU_DIR" apply "$KSU_PATCH"
+		echo "SukiSU Linux 4.9 compatibility patch: applied"
+	fi
 
 	if [[ -L "$ROOT/drivers/kernelsu" ]]; then
 		ln -sfn ../KernelSU/kernel "$ROOT/drivers/kernelsu"

@@ -24,7 +24,8 @@ the same SukiSU-Ultra revision used by
 
 The `drivers/kernelsu` symlink points to `../KernelSU/kernel`. The build script
 checks out the exact commit above instead of silently following a moving
-branch.
+branch. It then applies `patches/sukisu-a57-linux49-compat.patch` to backport
+the newer SukiSU APIs used by that revision to the A57 Linux 4.9 tree.
 
 ## Enabled A57 options
 
