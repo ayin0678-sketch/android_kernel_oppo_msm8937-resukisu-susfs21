@@ -6,7 +6,7 @@ OUT="${OUT:-$ROOT/out/a57-ksunext}"
 DEFCONFIG="${DEFCONFIG:-lineageos_A57_defconfig}"
 JOBS="${JOBS:-$(nproc)}"
 
-KSU_COMMIT="9b08e88862000d5c50fb2e43a5b75123cf472e54"
+KSU_COMMIT="fc33995cedc5e0ebf719745c71fe15e78694260f"
 KSU_URL="https://github.com/KernelSU-Next/KernelSU-Next.git"
 KSU_DIR="$ROOT/KernelSU-Next"
 LOG="$OUT/build.log"
@@ -40,6 +40,16 @@ prepare_ksu() {
 
 	[[ -f "$KSU_DIR/kernel/Kbuild" ]] ||
 		die "KernelSU-Next source is incomplete at $KSU_DIR."
+
+	# Linux 4.9 的 kvfree/vfree/kfree 接收 const void *。
+	# 让 KernelSU-Next 回退实现保持相同的函数签名。
+	compat_h="$KSU_DIR/kernel/compat/kernel_compat.h"
+	if grep -qF 'static inline void ksu_kvfree(void *buf)' "$compat_h"; then
+		sed -i 's/static inline void ksu_kvfree(void \*buf)/static inline void ksu_kvfree(const void *buf)/' \
+			"$compat_h"
+	fi
+	grep -qF 'static inline void ksu_kvfree(const void *buf)' "$compat_h" ||
+		die "Unexpected ksu_kvfree declaration in $compat_h."
 
 	if [[ -L "$ROOT/drivers/kernelsu" ]]; then
 		ln -sfn ../KernelSU-Next/kernel "$ROOT/drivers/kernelsu"
