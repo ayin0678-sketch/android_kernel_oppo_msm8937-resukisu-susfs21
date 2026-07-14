@@ -4,7 +4,7 @@
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=ReSukiSU + SUSFS v1.5.5 complete for OPPO A57 (LineageOS 21, kernel 4.9.337)
+kernel.string=SukiSU-Ultra v4.1.2 + SUSFS v2.1.0 for OPPO A57 (LineageOS 21, kernel 4.9.337)
 do.devicecheck=1
 do.modules=0
 do.systemless=1

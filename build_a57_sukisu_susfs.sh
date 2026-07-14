@@ -2,11 +2,14 @@
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OUT="${OUT:-$ROOT/out/a57-sukisu-susfs}"
+OUT="${OUT:-$ROOT/out/a57-sukisu-susfs21}"
 DEFCONFIG="${DEFCONFIG:-lineageos_A57_defconfig}"
 JOBS="${JOBS:-$(nproc)}"
+
+# Same SukiSU source revision used by XuexGao/lineage-21-sukisu-susfs.
 KSU_COMMIT="b1d534bc41941b2c818d7a1a1dac341e4aabfc2d"
 KSU_URL="https://github.com/SukiSU-Ultra/SukiSU-Ultra.git"
+KSU_DIR="$ROOT/KernelSU"
 LOG="$OUT/build.log"
 
 die() {
@@ -15,30 +18,39 @@ die() {
 }
 
 prepare_ksu() {
-	if [[ ! -f "$ROOT/KernelSU/kernel/Makefile" ]]; then
-		if [[ -e "$ROOT/KernelSU" ]] && [[ -n "$(ls -A "$ROOT/KernelSU" 2>/dev/null)" ]]; then
-			die "KernelSU exists but is incomplete; move it aside and rerun."
+	if ! git -C "$KSU_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+		if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 &&
+			git -C "$ROOT" config --file .gitmodules --get-regexp \
+				'^submodule\.KernelSU\.path$' >/dev/null 2>&1; then
+			git -C "$ROOT" submodule update --init --recursive KernelSU
+		else
+			[[ ! -e "$KSU_DIR" ]] ||
+				die "$KSU_DIR exists but is not a valid Git repository."
+			git clone --filter=blob:none --no-checkout "$KSU_URL" "$KSU_DIR"
 		fi
-		rmdir "$ROOT/KernelSU" 2>/dev/null || true
-		git clone --filter=blob:none --no-checkout "$KSU_URL" "$ROOT/KernelSU"
-		git -C "$ROOT/KernelSU" checkout --detach "$KSU_COMMIT"
 	fi
 
-	if [[ -n "$(git -C "$ROOT/KernelSU" status --porcelain 2>/dev/null)" ]]; then
-		echo "KernelSU contains local Linux 4.9 compatibility fixes; continuing."
+	if [[ -n "$(git -C "$KSU_DIR" status --porcelain)" ]]; then
+		die "KernelSU contains local changes; preserve or remove them before building."
 	fi
-	if [[ "$(git -C "$ROOT/KernelSU" rev-parse HEAD)" != "$KSU_COMMIT" ]]; then
-		git -C "$ROOT/KernelSU" fetch origin "$KSU_COMMIT"
-		git -C "$ROOT/KernelSU" checkout --detach "$KSU_COMMIT"
+
+	if ! git -C "$KSU_DIR" cat-file -e "$KSU_COMMIT^{commit}" 2>/dev/null; then
+		git -C "$KSU_DIR" fetch origin "$KSU_COMMIT"
 	fi
+	git -C "$KSU_DIR" checkout --detach "$KSU_COMMIT"
+
+	[[ -f "$KSU_DIR/kernel/Makefile" ]] ||
+		die "SukiSU kernel source is incomplete at $KSU_DIR."
 
 	if [[ -L "$ROOT/drivers/kernelsu" ]]; then
 		ln -sfn ../KernelSU/kernel "$ROOT/drivers/kernelsu"
 	elif [[ -e "$ROOT/drivers/kernelsu" ]]; then
-		die "drivers/kernelsu is not a symlink; move it aside and rerun."
+		die "drivers/kernelsu must be the symlink ../KernelSU/kernel."
 	else
 		ln -s ../KernelSU/kernel "$ROOT/drivers/kernelsu"
 	fi
+
+	echo "SukiSU source: $(git -C "$KSU_DIR" rev-parse HEAD)"
 }
 
 find_clang_bin() {
@@ -46,6 +58,7 @@ find_clang_bin() {
 	for candidate in \
 		"${CLANG_BIN:-}" \
 		"${TOOLCHAIN:-}/bin" \
+		"$HOME/zyc-clang/bin" \
 		"$ROOT/toolchain/clang/bin" \
 		"$ROOT/toolchains/clang/bin" \
 		"$ROOT/clang/bin" \
@@ -84,20 +97,59 @@ find_cross_prefix() {
 	return 1
 }
 
+find_arm32_prefix() {
+	local prefix candidate
+	if [[ -n "${CROSS_COMPILE_ARM32:-}" ]] &&
+		command -v "${CROSS_COMPILE_ARM32}gcc" >/dev/null 2>&1; then
+		echo "$CROSS_COMPILE_ARM32"
+		return 0
+	fi
+	for candidate in \
+		"$ROOT/toolchain/arm-linux-androideabi-4.9/bin/arm-linux-androideabi-" \
+		"$ROOT/toolchains/arm-linux-androideabi-4.9/bin/arm-linux-androideabi-" \
+		"$ROOT/arm-linux-androideabi-4.9/bin/arm-linux-androideabi-" \
+		"$HOME/toolchains/arm-linux-androideabi-4.9/bin/arm-linux-androideabi-"; do
+		[[ -x "${candidate}gcc" ]] && {
+			echo "$candidate"
+			return 0
+		}
+	done
+	for prefix in arm-linux-gnueabi- arm-linux-gnueabihf- arm-linux-androideabi-; do
+		command -v "${prefix}gcc" >/dev/null 2>&1 && {
+			command -v "${prefix}gcc" | sed 's/gcc$//'
+			return 0
+		}
+	done
+	return 1
+}
+
 prepare_ksu
 [[ -f "$ROOT/arch/arm64/configs/$DEFCONFIG" ]] || die "missing $DEFCONFIG"
 
 mkdir -p "$OUT"
 CLANG_DIR="$(find_clang_bin || true)"
 CROSS_PREFIX="$(find_cross_prefix || true)"
+ARM32_PREFIX="$(find_arm32_prefix || true)"
 
-MAKE_ARGS=(ARCH=arm64 O="$OUT")
+[[ -n "$ARM32_PREFIX" ]] ||
+	die "No ARM32 compiler found. Set CROSS_COMPILE_ARM32."
+
+MAKE_ARGS=(
+	ARCH=arm64
+	O="$OUT"
+	CROSS_COMPILE_ARM32="$ARM32_PREFIX"
+)
 if [[ -n "$CLANG_DIR" && -n "$CROSS_PREFIX" ]]; then
-	export PATH="$CLANG_DIR:$(dirname "$CROSS_PREFIX"):$PATH"
-	MAKE_ARGS+=(LLVM=1 LLVM_IAS=1 CROSS_COMPILE="$CROSS_PREFIX" CLANG_TRIPLE=aarch64-linux-gnu-)
+	export PATH="$CLANG_DIR:$(dirname "$CROSS_PREFIX"):$(dirname "$ARM32_PREFIX"):$PATH"
+	MAKE_ARGS+=(
+		LLVM=1
+		LLVM_IAS=1
+		CROSS_COMPILE="$CROSS_PREFIX"
+		CLANG_TRIPLE=aarch64-linux-gnu-
+	)
 	echo "Compiler: $($CLANG_DIR/clang --version | head -1)"
 elif [[ -n "$CROSS_PREFIX" ]]; then
-	export PATH="$(dirname "$CROSS_PREFIX"):$PATH"
+	export PATH="$(dirname "$CROSS_PREFIX"):$(dirname "$ARM32_PREFIX"):$PATH"
 	MAKE_ARGS+=(CROSS_COMPILE="$CROSS_PREFIX")
 	echo "Compiler: $(${CROSS_PREFIX}gcc --version | head -1)"
 else
@@ -121,7 +173,7 @@ IMAGE="$OUT/arch/arm64/boot/Image.gz-dtb"
 
 cp -f "$IMAGE" "$ROOT/AnyKernel3/Image.gz-dtb"
 if command -v zip >/dev/null 2>&1; then
-	PACKAGE="$OUT/SukiSU-SUSFS-v1.5.5-OPPO-A57.zip"
+	PACKAGE="$OUT/SukiSU-v4.1.2-SUSFS-v2.1.0-OPPO-A57.zip"
 	(
 		cd "$ROOT/AnyKernel3"
 		zip -qr9 "$PACKAGE" . -x '.git/*' 'README.md'
