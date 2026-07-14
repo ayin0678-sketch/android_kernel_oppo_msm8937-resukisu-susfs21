@@ -60,6 +60,26 @@ index 5a043710..9d8c1280 100644
 +#endif
  
  #endif
+diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
+index f4083653..d7a9c8d0 100644
+--- a/kernel/feature/sucompat.c
++++ b/kernel/feature/sucompat.c
+@@ -385,12 +385,13 @@ int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, voi
+     return ksu_handle_execveat_sucompat(fd, filename_ptr, argv, envp, flags);
+ }
+ 
+-// dead code
++#endif
++
++/* Legacy Android devpts manual-hook compatibility. */
+ int __maybe_unused ksu_handle_devpts(struct inode *inode)
+ {
+     return 0;
+ }
+-#endif
+ 
+ // sucompat: permitted process can execute 'su' to gain root access.
+ void __init ksu_sucompat_init(void)
 diff --git a/kernel/ksu.c b/kernel/ksu.c
 index ba495d53..b32a87c9 100644
 --- a/kernel/ksu.c
@@ -75,10 +95,36 @@ index ba495d53..b32a87c9 100644
  #include "sulog/event.h"
  #include "sulog/fd.h"
 diff --git a/kernel/policy/allowlist.c b/kernel/policy/allowlist.c
-index fa32ac15..fb7b42ce 100644
+index fa32ac15..c3f9e87f 100644
 --- a/kernel/policy/allowlist.c
 +++ b/kernel/policy/allowlist.c
-@@ -448,7 +448,7 @@ static void migrate_profile(u32 version, struct app_profile *profile)
+@@ -123,6 +123,8 @@ static bool profile_valid(struct app_profile *profile)
+     return true;
+ }
+ 
++static void migrate_profile(u32 version, struct app_profile *profile);
++
+ static void release_perm_data(struct kref *ref)
+ {
+     struct perm_data *p = container_of(ref, struct perm_data, ref);
+@@ -139,6 +141,16 @@ int ksu_set_app_profile(struct app_profile *profile)
+     struct perm_data *p, *np;
+     int result = 0;
+ 
++    if (profile && profile->version >= 2 &&
++        profile->version < KSU_APP_PROFILE_VER) {
++        u32 old_version = profile->version;
++
++        migrate_profile(old_version, profile);
++        pr_info("migrated incoming app profile v%d to v%d: key=%s uid=%d\n",
++                old_version, KSU_APP_PROFILE_VER,
++                profile->key, profile->curr_uid);
++    }
++
+     if (!profile_valid(profile)) {
+         pr_err("Failed to set app profile: invalid profile!\n");
+         return -EINVAL;
+@@ -448,7 +460,7 @@ static void migrate_profile(u32 version, struct app_profile *profile)
                  pr_info("migrated domain of profile: %s\n", profile->key);
              }
          }
@@ -87,13 +133,53 @@ index fa32ac15..fb7b42ce 100644
      case 3:
          if (profile->allow_su) {
              profile->rp_config.profile.flags = FLAG_KSU_NO_NEW_PRIVS;
-@@ -576,4 +576,4 @@ void __exit ksu_allowlist_exit(void)
+@@ -576,4 +588,4 @@ void __exit ksu_allowlist_exit(void)
          put_perm_data(np);
      }
      mutex_unlock(&allowlist_mutex);
 -}
 \ No newline at end of file
 +}
+diff --git a/kernel/runtime/ksud.c b/kernel/runtime/ksud.c
+index c9d11dac..13232960 100644
+--- a/kernel/runtime/ksud.c
++++ b/kernel/runtime/ksud.c
+@@ -52,6 +52,9 @@ void on_post_fs_data(void)
+ 
+     ksu_load_allow_list();
+     ksu_observer_init();
++    /* packages.list may already exist before the observer is installed. */
++    if (unlikely(!ksu_is_manager_appid_valid()))
++        track_throne(false);
+     // sanity check, this may influence the performance
+ #if defined(CONFIG_KSU_SUSFS) && defined(KSU_COMPAT_USE_STATIC_KEY)
+     if (static_key_enabled(&ksu_is_input_hook_enabled)) {
+diff --git a/kernel/selinux/rules.c b/kernel/selinux/rules.c
+index f8a33faa..cf66f61c 100644
+--- a/kernel/selinux/rules.c
++++ b/kernel/selinux/rules.c
+@@ -197,9 +197,6 @@ void apply_kernelsu_rules(void)
+     ksu_destroy_sepolicy(old_pol);
+ 
+     reset_avc_cache();
+-#ifdef CONFIG_KSU_SUSFS
+-    susfs_set_batch_sid();
+-#endif
+ out_unlock:
+     mutex_unlock(&selinux_state.policy_mutex);
+ #else
+@@ -255,6 +252,11 @@ out_flush:
+     smp_mb();
+     reset_avc_cache();
+ #endif
++
++#ifdef CONFIG_KSU_SUSFS
++    /* Initialize SUSFS SIDs on legacy kernels as well as modern kernels. */
++    susfs_set_batch_sid();
++#endif
+ }
+ 
+ #define KSU_SEPOLICY_MAX_BATCH_SIZE (8U * 1024U * 1024U)
 diff --git a/kernel/selinux/selinux.c b/kernel/selinux/selinux.c
 index 1f8fd0e9..e126589c 100644
 --- a/kernel/selinux/selinux.c
@@ -146,4 +232,110 @@ index e45f01fa..6c796a13 100644
 +            arg, (const void __user *)untagged_addr((unsigned long)arg_user), sizeof(arg));
          if (copied <= 0)
              return ksu_sulog_copy_empty_string(dst);
+ 
+diff --git a/kernel/supercall/dispatch.c b/kernel/supercall/dispatch.c
+index c1d3abaf..8abe3563 100644
+--- a/kernel/supercall/dispatch.c
++++ b/kernel/supercall/dispatch.c
+@@ -279,40 +279,86 @@ static int do_get_manager_appid(void __user *arg)
+     return 0;
+ }
+ 
++#define KSU_APP_PROFILE_SIZE_PRE_V4 776U
++
++static size_t app_profile_userspace_size(u32 version)
++{
++    if (version >= 2 && version < KSU_APP_PROFILE_VER)
++        return KSU_APP_PROFILE_SIZE_PRE_V4;
++
++    return sizeof(struct app_profile);
++}
++
+ static int do_get_app_profile(void __user *arg)
+ {
+     uid_t uid;
++    u32 requested_version;
++    size_t profile_size;
+     struct app_profile *profile;
++    struct app_profile compat_profile;
++    const struct app_profile *out_profile;
+     int ret = 0;
+ 
+-    if (copy_from_user(&uid, (char __user *)arg + offsetof(struct ksu_get_app_profile_cmd, profile.curr_uid),
+-                       sizeof(uid_t))) {
+-        pr_err("get_app_profile: copy_from_user failed\n");
++    if (copy_from_user(&requested_version, arg,
++                       sizeof(requested_version))) {
++        pr_err("get_app_profile: copy profile version failed\n");
+         return -EFAULT;
+     }
+ 
++    if (copy_from_user(
++            &uid,
++            (char __user *)arg +
++                offsetof(struct ksu_get_app_profile_cmd,
++                         profile.curr_uid),
++            sizeof(uid))) {
++        pr_err("get_app_profile: copy uid failed\n");
++        return -EFAULT;
++    }
++
++    profile_size = app_profile_userspace_size(requested_version);
++
+     rcu_read_lock();
+     profile = ksu_get_app_profile(uid);
+     rcu_read_unlock();
++
+     if (!profile) {
+         ret = -ENOENT;
+     } else {
+-        if (copy_to_user((char __user *)arg + offsetof(struct ksu_get_app_profile_cmd, profile), profile,
+-                         sizeof(struct app_profile))) {
++        out_profile = profile;
++
++        if (profile_size < sizeof(struct app_profile)) {
++            memcpy(&compat_profile, profile,
++                   sizeof(compat_profile));
++            compat_profile.version = requested_version;
++            out_profile = &compat_profile;
++        }
++
++        if (copy_to_user(arg, out_profile, profile_size)) {
+             pr_err("get_app_profile: copy_to_user failed\n");
+             ret = -EFAULT;
+         }
++
+         ksu_put_app_profile(profile);
+     }
++
+     return ret;
+ }
+ 
+ static int do_set_app_profile(void __user *arg)
+ {
+-    struct ksu_set_app_profile_cmd cmd;
++    struct ksu_set_app_profile_cmd cmd = { 0 };
++    u32 version;
++    size_t profile_size;
+     int ret;
+ 
+-    if (copy_from_user(&cmd, arg, sizeof(cmd))) {
++    if (copy_from_user(&version, arg, sizeof(version))) {
++        pr_err("set_app_profile: copy profile version failed\n");
++        return -EFAULT;
++    }
++
++    profile_size = app_profile_userspace_size(version);
++
++    if (copy_from_user(&cmd.profile, arg, profile_size)) {
+         pr_err("set_app_profile: copy_from_user failed\n");
+         return -EFAULT;
+     }
+@@ -320,6 +366,7 @@ static int do_set_app_profile(void __user *arg)
+     ret = ksu_set_app_profile(&cmd.profile);
+     if (!ret)
+         ksu_persistent_allow_list();
++
+     return ret;
+ }
  
