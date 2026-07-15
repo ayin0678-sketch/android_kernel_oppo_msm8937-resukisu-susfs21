@@ -35,6 +35,7 @@
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 #include <linux/susfs_def.h>
 #endif
+
 #include "internal.h"
 
 #ifdef CONFIG_KSU
@@ -1090,7 +1091,7 @@ EXPORT_SYMBOL(filp_clone_open);
 
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 extern struct filename *susfs_open_redirect_spoof_do_sys_openat(struct inode *inode);
-#endif
+#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 
 long do_sys_open(int dfd, const char __user *filename, int flags, umode_t mode)
 {
@@ -1098,9 +1099,9 @@ long do_sys_open(int dfd, const char __user *filename, int flags, umode_t mode)
 	int fd = build_open_flags(flags, mode, &op);
 	struct filename *tmp;
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
-	struct filename *susfs_redirected_filename = NULL;
-	bool susfs_redirected_once = false;
-#endif
+	struct filename *fake_filename = NULL;
+	bool is_inode_open_redirect = false;
+#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 
 	if (fd)
 		return fd;
@@ -1111,29 +1112,25 @@ long do_sys_open(int dfd, const char __user *filename, int flags, umode_t mode)
 
 	fd = get_unused_fd_flags(flags);
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
-susfs_open_redirect_retry:
-#endif
+retry:
+#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 	if (fd >= 0) {
 		struct file *f = do_filp_open(dfd, tmp, &op);
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
-		if (!susfs_redirected_once && f && !IS_ERR(f)) {
+		if (!is_inode_open_redirect && f && !IS_ERR(f)) {
 			struct inode *inode = file_inode(f);
-			if (inode && inode->i_mapping &&
-			    test_bit(AS_FLAGS_OPEN_REDIRECT,
-			             &inode->i_mapping->flags)) {
-				susfs_redirected_filename =
-					susfs_open_redirect_spoof_do_sys_openat(inode);
-				if (susfs_redirected_filename &&
-				    !IS_ERR(susfs_redirected_filename)) {
-					susfs_redirected_once = true;
+			if (SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(inode)) {
+				fake_filename = susfs_open_redirect_spoof_do_sys_openat(inode);
+				if (fake_filename && !IS_ERR(fake_filename)) {
+					is_inode_open_redirect = true;
 					filp_close(f, NULL);
 					putname(tmp);
-					tmp = susfs_redirected_filename;
-					goto susfs_open_redirect_retry;
+					tmp = fake_filename;
+					goto retry;
 				}
 			}
 		}
-#endif
+#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 		if (IS_ERR(f)) {
 			put_unused_fd(fd);
 			fd = PTR_ERR(f);
@@ -1142,8 +1139,6 @@ susfs_open_redirect_retry:
 			fd_install(fd, f);
 		}
 	}
-#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
-#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 	putname(tmp);
 	return fd;
 }

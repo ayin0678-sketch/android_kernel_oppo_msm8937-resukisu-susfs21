@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OUT="${OUT:-$ROOT/out/a57-sukisu-susfs21}"
+OUT="${OUT:-$ROOT/out/a57-sukisu-susfs22}"
 DEFCONFIG="${DEFCONFIG:-lineageos_A57_defconfig}"
 JOBS="${JOBS:-$(nproc)}"
 
@@ -186,7 +186,7 @@ IMAGE="$OUT/arch/arm64/boot/Image.gz-dtb"
 
 cp -f "$IMAGE" "$ROOT/AnyKernel3/Image.gz-dtb"
 if command -v zip >/dev/null 2>&1; then
-	PACKAGE="$OUT/SukiSU-v4.1.2-SUSFS-v2.1.0-OPPO-A57.zip"
+	PACKAGE="$OUT/SukiSU-v4.1.2-SUSFS-v2.2.0-OPPO-A57.zip"
 	(
 		cd "$ROOT/AnyKernel3"
 		zip -qr9 "$PACKAGE" . -x '.git/*' 'README.md'

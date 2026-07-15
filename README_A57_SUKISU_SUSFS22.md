@@ -1,4 +1,4 @@
-# OPPO A57 SukiSU-Ultra + SUSFS 2.1.0
+# OPPO A57 SukiSU-Ultra + SUSFS 2.2.0
 
 ## Integration target
 
@@ -7,14 +7,14 @@
 - Kernel: Linux 4.9.337
 - ROM target: LineageOS 21
 - Root implementation: SukiSU-Ultra v4.1.2
-- SUSFS version: v2.1.0
+- SUSFS version: v2.2.0 (NON-GKI 4.9 backport)
 - Defconfig: `arch/arm64/configs/lineageos_A57_defconfig`
 
-The kernel-side SUSFS v2.1.0 implementation and hooks are retained from the
-previous A57 ReSukiSU build that reached `Image.gz-dtb`, booted on the phone,
-and was recognized by its manager. Only the root implementation is changed to
-the same SukiSU-Ultra revision used by
-`XuexGao/android_kernel_oppo_msm8937:lineage-21-sukisu-susfs`.
+The kernel-side SUSFS implementation and hooks are upgraded from v2.1.0 to
+v2.2.0. The pinned SukiSU-Ultra revision already provides the v2.2 supercall
+commands for SUS_MAP, AVC log spoofing, enabled-feature reporting, and version
+reporting. Rebuild and test this branch on the device before tagging it as a
+stable release.
 
 ## Pinned SukiSU source
 
@@ -61,7 +61,7 @@ git submodule sync --recursive
 git submodule update --init --recursive
 
 CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-OUT="$PWD/out/a57-sukisu-susfs21" \
+OUT="$PWD/out/a57-sukisu-susfs22" \
 JOBS=4 \
 ./build_a57_sukisu_susfs.sh
 ```
@@ -79,9 +79,9 @@ CROSS_COMPILE_ARM32=/path/to/arm-linux-androideabi- \
 Expected outputs:
 
 ```text
-out/a57-sukisu-susfs21/arch/arm64/boot/Image.gz-dtb
-out/a57-sukisu-susfs21/SukiSU-v4.1.2-SUSFS-v2.1.0-OPPO-A57.zip
-out/a57-sukisu-susfs21/build.log
+out/a57-sukisu-susfs22/arch/arm64/boot/Image.gz-dtb
+out/a57-sukisu-susfs22/SukiSU-v4.1.2-SUSFS-v2.2.0-OPPO-A57.zip
+out/a57-sukisu-susfs22/build.log
 ```
 
 AnyKernel3 limits the package to OPPO A57 identifiers `A57`, `a57`, `16061`,
